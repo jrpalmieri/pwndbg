@@ -2,7 +2,7 @@
 # contextmemwatch
 
 ```text
-usage: contextmemwatch [-h] address size
+usage: contextmemwatch [-h] address size [{pointers}]
 
 ```
 
@@ -14,7 +14,8 @@ Adds a byte range to the memory context section.
 |Positional Argument|Help|
 | :--- | :--- |
 |address|Address expression to resolve when adding the watch|
-|size|Number of bytes to display|
+|size|Number of bytes to display, or pointer slots in pointers mode|
+|mode|Display stack-style pointer chains|
 
 ### Optional arguments
 
@@ -25,6 +26,7 @@ Adds a byte range to the memory context section.
 ### Examples
 ```text
 context-mem-watch $sp 32
+context-mem-watch $sp 4 pointers
 context memory
 set context-sections regs disasm memory
 context-mem-list

@@ -838,3 +838,54 @@ async def test_context_memory_watches(ctrl: Controller) -> None:
 
     assert "No memory watches" in (await ctrl.execute_and_capture("contextmemlist"))
     assert "[ MEMORY " not in (await ctrl.execute_and_capture("context --all"))
+
+
+@pwndbg_test
+async def test_context_memory_pointer_watches(ctrl: Controller) -> None:
+    import pwndbg.aglib.memory
+    import pwndbg.commands
+
+    await launch_to(ctrl, MEMORY_BINARY, "main")
+    await ctrl.execute("set context-sections memory")
+    await ctrl.execute("set context-stack-lines 2")
+    await ctrl.execute("set telescope-skip-repeating-val off")
+    address = pwndbg.commands.parse_command_argument_to_int("&data")
+    first = pwndbg.commands.parse_command_argument_to_int("&short_str")
+    second = pwndbg.commands.parse_command_argument_to_int("&long_str")
+    ptrsize = pwndbg.aglib.arch.ptrsize
+    endian = pwndbg.aglib.arch.endian
+    pwndbg.aglib.memory.write(
+        address, first.to_bytes(ptrsize, endian) + second.to_bytes(ptrsize, endian)
+    )
+
+    stack = (await ctrl.execute_and_capture("context stack")).splitlines()
+    await ctrl.execute("context-mem-watch $sp 2 pointers")
+    await ctrl.execute("context-mem-watch 0 2 pointers")
+    await ctrl.execute("context-mem-watch &data 2 pointers")
+    await ctrl.execute("context-mem-watch &short_str 4")
+
+    try:
+        listing = await ctrl.execute_and_capture("context-mem-list")
+        assert f"{address:#x} (2 pointers)" in listing
+        assert f"{first:#x} (4 bytes)" in listing
+
+        initial = await ctrl.execute_and_capture("context memory")
+        stack_start = next(i for i, line in enumerate(stack) if "[ STACK " in line)
+        assert all(line in initial for line in stack[stack_start + 1 : stack_start + 3])
+        assert "<Could not read memory at 0x0>" in initial
+        assert f"<Could not read memory at {ptrsize:#x}>" in initial
+        assert f"{address + ptrsize:#x}" in initial
+        assert "short_str" in initial
+        assert "long_str" in initial
+        assert "some" in initial
+
+        pwndbg.aglib.memory.write(address + ptrsize, first.to_bytes(ptrsize, endian))
+        await ctrl.step_instruction()
+        current = await ctrl.execute_and_capture("context memory")
+        assert "long_str" not in current
+
+        await ctrl.execute("contextprev")
+        previous = await ctrl.execute_and_capture("context memory")
+        assert "long_str" in previous
+    finally:
+        await ctrl.execute("context-mem-reset")

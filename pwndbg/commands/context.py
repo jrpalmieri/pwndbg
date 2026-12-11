@@ -674,9 +674,15 @@ def context_expressions(
 class MemoryWatch:
     address: int
     size: int
+    pointers: bool = False
+
+    @property
+    def byte_count(self) -> int:
+        return self.size * pwndbg.aglib.arch.ptrsize if self.pointers else self.size
 
     def describe(self, watch_id: int) -> str:
-        return f"{watch_id}: {self.address:#x} ({self.size} bytes)"
+        unit = "pointers" if self.pointers else "bytes"
+        return f"{watch_id}: {self.address:#x} ({self.size} {unit})"
 
 
 memory_watches: dict[int, MemoryWatch] = {}
@@ -685,7 +691,12 @@ memory_watch_ids = count(1)
 
 parser = argparse.ArgumentParser(description="Adds a byte range to the memory context section.")
 parser.add_argument("address", type=int, help="Address expression to resolve when adding the watch")
-parser.add_argument("size", type=int, help="Number of bytes to display")
+parser.add_argument(
+    "size", type=int, help="Number of bytes to display, or pointer slots in pointers mode"
+)
+parser.add_argument(
+    "mode", nargs="?", type=str, choices=("pointers",), help="Display stack-style pointer chains"
+)
 
 
 @pwndbg.commands.Command(
@@ -694,6 +705,7 @@ parser.add_argument("size", type=int, help="Number of bytes to display")
     category=CommandCategory.CONTEXT,
     examples="""
 context-mem-watch $sp 32
+context-mem-watch $sp 4 pointers
 context memory
 set context-sections regs disasm memory
 context-mem-list
@@ -705,16 +717,16 @@ resolved once when a watch is added. Each live context refresh reads the same
 address again, subject to `hexdump-limit-mb` per watch.
 """,
 )
-def contextmemwatch(address: int, size: int) -> None:
+def contextmemwatch(address: int, size: int, mode: str | None = None) -> None:
     if size <= 0:
         print(message.error("Size must be greater than zero."))
         return
-    if not 0 <= address <= pwndbg.aglib.arch.ptrmask - size + 1:
+    watch = MemoryWatch(address, size, pointers=mode == "pointers")
+    if not 0 <= address <= pwndbg.aglib.arch.ptrmask - watch.byte_count + 1:
         print(message.error("Memory watch range is outside the target address space."))
         return
 
     watch_id = next(memory_watch_ids)
-    watch = MemoryWatch(address, size)
     memory_watches[watch_id] = watch
     print(f"Added memory watch {watch.describe(watch_id)}")
 
@@ -776,8 +788,19 @@ def context_memory(
 
     for watch_id, watch in memory_watches.items():
         output.append(watch.describe(watch_id))
-        if limit_mb > 0 and watch.size > limit_mb * 1024 * 1024:
+        byte_count = watch.byte_count
+        if watch.address > pwndbg.aglib.arch.ptrmask - byte_count + 1:
+            output.append(message.error("Memory watch range is outside the target address space."))
+            continue
+        if limit_mb > 0 and byte_count > limit_mb * 1024 * 1024:
             output.append(message.error(f"Watch exceeds hexdump-limit-mb ({limit_mb} MB)."))
+            continue
+        if watch.pointers:
+            slots = range(watch.address, watch.address + byte_count, pwndbg.aglib.arch.ptrsize)
+            rows, _, _ = pwndbg.commands.telescope.render_pointer_rows(
+                slots, watch.address, continue_on_error=True
+            )
+            output.extend(rows)
             continue
         try:
             data = pwndbg.aglib.memory.read(watch.address, watch.size, partial=True)[: watch.size]
