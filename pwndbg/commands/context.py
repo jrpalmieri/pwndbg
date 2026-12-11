@@ -744,6 +744,16 @@ def contextmemunwatch(watch_id: int) -> None:
         print(message.error(f"No memory watch with ID {watch_id}."))
 
 
+parser = argparse.ArgumentParser(description="Clears all memory context watches.")
+
+
+@pwndbg.commands.Command(
+    parser, aliases=["context-mem-reset", "context-mem-clear"], category=CommandCategory.CONTEXT
+)
+def contextmemreset() -> None:
+    memory_watches.clear()
+
+
 @serve_context_history
 def context_memory(
     target: OutputTarget = sys.stdout,

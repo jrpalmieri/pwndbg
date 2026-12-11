@@ -21,6 +21,7 @@
 
 -  [context](context/context.md) - Print out the currently enabled context sections.
 -  [contextmemlist](context/contextmemlist.md) - Lists the byte ranges watched by the memory context.
+-  [contextmemreset](context/contextmemreset.md) - Clears all memory context watches.
 -  [contextmemunwatch](context/contextmemunwatch.md) - Removes a memory context watch by ID.
 -  [contextmemwatch](context/contextmemwatch.md) - Adds a byte range to the memory context section.
 -  [contextnext](context/contextnext.md) - Select next entry in context history.
