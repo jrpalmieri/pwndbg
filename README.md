@@ -16,6 +16,8 @@ and [CHEATSHEET][CHEATSHEET] (feel free to print it!). If you have any questions
 
 [CHEATSHEET]: https://pwndbg.re/dev/CHEATSHEET.pdf
 
+**What’s added in this fork:** [Feature guide and command references](FORK.md).
+
 Want Pwndbg to keep moving fast, or, have us give a talk about it? [Sponsor us!](https://github.com/sponsors/pwndbg)
 
 ## Why?
