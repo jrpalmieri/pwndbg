@@ -7,6 +7,8 @@ usage: contextmemwatch [-h] address size
 ```
 
 Adds a byte range to the memory context section.
+
+**Aliases:** context-mem-watch
 ### Positional arguments
 
 |Positional Argument|Help|
@@ -22,11 +24,11 @@ Adds a byte range to the memory context section.
 
 ### Examples
 ```text
-contextmemwatch $sp 32
+context-mem-watch $sp 32
 context memory
 set context-sections regs disasm memory
-contextmemlist
-contextmemunwatch 1
+context-mem-list
+context-mem-unwatch 1
 ```
 ### Notes
 Watches last for the debugger session. Address expressions such as `$sp` are

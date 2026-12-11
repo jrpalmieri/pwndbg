@@ -7,6 +7,8 @@ usage: contextmemlist [-h]
 ```
 
 Lists the byte ranges watched by the memory context.
+
+**Aliases:** context-mem-list
 ### Optional arguments
 
 |Short|Long|Help|

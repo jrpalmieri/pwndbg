@@ -690,13 +690,14 @@ parser.add_argument("size", type=int, help="Number of bytes to display")
 
 @pwndbg.commands.Command(
     parser,
+    aliases=["context-mem-watch"],
     category=CommandCategory.CONTEXT,
     examples="""
-contextmemwatch $sp 32
+context-mem-watch $sp 32
 context memory
 set context-sections regs disasm memory
-contextmemlist
-contextmemunwatch 1
+context-mem-list
+context-mem-unwatch 1
 """,
     notes="""
 Watches last for the debugger session. Address expressions such as `$sp` are
@@ -721,7 +722,9 @@ def contextmemwatch(address: int, size: int) -> None:
 parser = argparse.ArgumentParser(description="Lists the byte ranges watched by the memory context.")
 
 
-@pwndbg.commands.Command(parser, category=CommandCategory.CONTEXT)
+@pwndbg.commands.Command(
+    parser, aliases=["context-mem-list"], category=CommandCategory.CONTEXT
+)
 def contextmemlist() -> None:
     if not memory_watches:
         print("No memory watches.")
@@ -733,7 +736,9 @@ parser = argparse.ArgumentParser(description="Removes a memory context watch by 
 parser.add_argument("watch_id", type=int, help="Watch ID reported by contextmemlist")
 
 
-@pwndbg.commands.Command(parser, category=CommandCategory.CONTEXT)
+@pwndbg.commands.Command(
+    parser, aliases=["context-mem-unwatch"], category=CommandCategory.CONTEXT
+)
 def contextmemunwatch(watch_id: int) -> None:
     if memory_watches.pop(watch_id, None) is None:
         print(message.error(f"No memory watch with ID {watch_id}."))

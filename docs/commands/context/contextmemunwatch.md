@@ -7,6 +7,8 @@ usage: contextmemunwatch [-h] watch_id
 ```
 
 Removes a memory context watch by ID.
+
+**Aliases:** context-mem-unwatch
 ### Positional arguments
 
 |Positional Argument|Help|
