@@ -12,6 +12,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import Enum
+from itertools import count
 from typing import Any
 from typing import TextIO
 from typing import TypeVar
@@ -26,6 +27,7 @@ import pwndbg
 import pwndbg.aglib
 import pwndbg.aglib.disasm.disassembly
 import pwndbg.aglib.kernel
+import pwndbg.aglib.memory
 import pwndbg.aglib.nearpc
 import pwndbg.aglib.qemu
 import pwndbg.aglib.signal
@@ -41,6 +43,7 @@ import pwndbg.commands
 import pwndbg.commands.telescope
 import pwndbg.dbg_mod
 import pwndbg.dintegration
+import pwndbg.hexdump
 import pwndbg.lib.cache
 import pwndbg.lib.config
 import pwndbg.lib.tips
@@ -308,7 +311,7 @@ parser = argparse.ArgumentParser(description="Sets the output of a context secti
 parser.add_argument(
     "section",
     type=str,
-    help="The section which is to be configured. ('regs', 'disasm', 'code', 'stack', 'backtrace', 'args', 'threads', 'heap_tracker', 'expressions', and/or 'last_signal')",
+    help="The section which is to be configured. ('regs', 'disasm', 'code', 'stack', 'backtrace', 'args', 'threads', 'heap_tracker', 'expressions', 'memory', and/or 'last_signal')",
 )
 parser.add_argument("path", type=str, help="The path to which the output is written")
 parser.add_argument("clearing", type=bool, help="Indicates whether to clear the output")
@@ -667,6 +670,159 @@ def context_expressions(
     return banner + output if with_banner else output
 
 
+@dataclass(frozen=True)
+class MemoryWatch:
+    address: int
+    size: int
+    pointers: bool = False
+
+    @property
+    def byte_count(self) -> int:
+        return self.size * pwndbg.aglib.arch.ptrsize if self.pointers else self.size
+
+    def describe(self, watch_id: int) -> str:
+        unit = "pointers" if self.pointers else "bytes"
+        return f"{watch_id}: {self.address:#x} ({self.size} {unit})"
+
+
+memory_watches: dict[int, MemoryWatch] = {}
+memory_watch_ids = count(1)
+
+
+parser = argparse.ArgumentParser(description="Adds a byte range to the memory context section.")
+parser.add_argument("address", type=int, help="Address expression to resolve when adding the watch")
+parser.add_argument(
+    "size", type=int, help="Number of bytes to display, or pointer slots in pointers mode"
+)
+parser.add_argument(
+    "mode", nargs="?", type=str, choices=("pointers",), help="Display stack-style pointer chains"
+)
+
+
+@pwndbg.commands.Command(
+    parser,
+    aliases=["context-mem-watch"],
+    category=CommandCategory.CONTEXT,
+    examples="""
+context-mem-watch $sp 32
+context-mem-watch $sp 4 pointers
+context memory
+set context-sections regs disasm memory
+context-mem-list
+context-mem-unwatch 1
+""",
+    notes="""
+Watches last for the debugger session. Address expressions such as `$sp` are
+resolved once when a watch is added. Each live context refresh reads the same
+address again, subject to `hexdump-limit-mb` per watch.
+""",
+)
+def contextmemwatch(address: int, size: int, mode: str | None = None) -> None:
+    if size <= 0:
+        print(message.error("Size must be greater than zero."))
+        return
+    watch = MemoryWatch(address, size, pointers=mode == "pointers")
+    if not 0 <= address <= pwndbg.aglib.arch.ptrmask - watch.byte_count + 1:
+        print(message.error("Memory watch range is outside the target address space."))
+        return
+
+    watch_id = next(memory_watch_ids)
+    memory_watches[watch_id] = watch
+    print(f"Added memory watch {watch.describe(watch_id)}")
+
+
+parser = argparse.ArgumentParser(description="Lists the byte ranges watched by the memory context.")
+
+
+@pwndbg.commands.Command(
+    parser, aliases=["context-mem-list"], category=CommandCategory.CONTEXT
+)
+def contextmemlist() -> None:
+    if not memory_watches:
+        print("No memory watches.")
+    for watch_id, watch in memory_watches.items():
+        print(watch.describe(watch_id))
+
+
+parser = argparse.ArgumentParser(description="Removes a memory context watch by ID.")
+parser.add_argument("watch_id", type=int, help="Watch ID reported by contextmemlist")
+
+
+@pwndbg.commands.Command(
+    parser, aliases=["context-mem-unwatch"], category=CommandCategory.CONTEXT
+)
+def contextmemunwatch(watch_id: int) -> None:
+    if memory_watches.pop(watch_id, None) is None:
+        print(message.error(f"No memory watch with ID {watch_id}."))
+
+
+parser = argparse.ArgumentParser(description="Clears all memory context watches.")
+
+
+@pwndbg.commands.Command(
+    parser, aliases=["context-mem-reset", "context-mem-clear"], category=CommandCategory.CONTEXT
+)
+def contextmemreset() -> None:
+    memory_watches.clear()
+
+
+@serve_context_history
+def context_memory(
+    target: OutputTarget = sys.stdout,
+    with_banner: bool = True,
+    width: int | None = None,
+    height: int | None = None,
+) -> list[str]:
+    if not memory_watches or not pwndbg.aglib.proc.alive():
+        return []
+
+    output = [pwndbg.ui.banner("memory", target=target, width=width)] if with_banner else []
+    limit_mb = int(pwndbg.config.hexdump_limit_mb)
+    dump_width = int(pwndbg.config.hexdump_width)
+    group_width = int(pwndbg.config.hexdump_group_width)
+    if group_width == -1:
+        group_width = pwndbg.aglib.arch.ptrsize
+    flip_endianness = bool(
+        pwndbg.config.hexdump_group_use_big_endian and pwndbg.aglib.arch.endian == "little"
+    )
+
+    for watch_id, watch in memory_watches.items():
+        output.append(watch.describe(watch_id))
+        byte_count = watch.byte_count
+        if watch.address > pwndbg.aglib.arch.ptrmask - byte_count + 1:
+            output.append(message.error("Memory watch range is outside the target address space."))
+            continue
+        if limit_mb > 0 and byte_count > limit_mb * 1024 * 1024:
+            output.append(message.error(f"Watch exceeds hexdump-limit-mb ({limit_mb} MB)."))
+            continue
+        if watch.pointers:
+            slots = range(watch.address, watch.address + byte_count, pwndbg.aglib.arch.ptrsize)
+            rows, _, _ = pwndbg.commands.telescope.render_pointer_rows(
+                slots, watch.address, continue_on_error=True
+            )
+            output.extend(rows)
+            continue
+        try:
+            data = pwndbg.aglib.memory.read(watch.address, watch.size, partial=True)[: watch.size]
+        except pwndbg.dbg_mod.DebuggerError:
+            data = bytearray()
+        if not data:
+            output.append(message.error("Could not read memory at this address."))
+            continue
+        if len(data) < watch.size:
+            output.append(message.warn(f"Read {len(data)} of {watch.size} bytes."))
+        output.extend(
+            pwndbg.hexdump.hexdump(
+                data,
+                address=watch.address,
+                width=dump_width,
+                group_width=group_width,
+                flip_group_endianness=flip_endianness,
+            )
+        )
+    return output
+
+
 parser = argparse.ArgumentParser(
     description="""
 Print out the currently enabled context sections.
@@ -682,7 +838,7 @@ parser.add_argument(
     nargs="*",
     type=str,
     default=None,
-    help="Submenu to display: 'regs', 'disasm', 'code', 'stack', 'backtrace', 'args', 'threads', 'heap_tracker', 'expressions', and/or 'last_signal'",
+    help="Submenu to display: 'regs', 'disasm', 'code', 'stack', 'backtrace', 'args', 'threads', 'heap_tracker', 'expressions', 'memory', and/or 'last_signal'",
 )
 parser.add_argument(
     "--on",
@@ -731,7 +887,7 @@ def context(
     """
     Print out the current register, instruction, and stack context.
 
-    Accepts subcommands 'reg', 'disasm', 'code', 'stack', 'backtrace', 'args', 'threads', 'heap_tracker', 'expressions', and/or 'last_signal'.
+    Accepts subcommands 'reg', 'disasm', 'code', 'stack', 'backtrace', 'args', 'threads', 'heap_tracker', 'expressions', 'memory', and/or 'last_signal'.
     """
     # Allow to view history after the program has exited
     if not pwndbg.aglib.proc.alive() and (context_history_size <= 0 or not context_history):
@@ -1873,6 +2029,7 @@ context_sections: dict[str, Callable[..., list[str]]] = {
     "b": context_backtrace,
     "c": context_code,
     "l": context_last_signal,
+    "m": context_memory,
 }
 
 

@@ -16,6 +16,7 @@ TABSTOP_BINARY = get_binary("tabstop.native.out")
 SYSCALLS_BINARY = get_binary("syscalls.x86-64.out")
 STACK_VARS_BINARY = get_binary("stack_vars.native.out")
 CONTEXT_ARGS_BINARY = get_binary("context_args.native.out")
+MEMORY_BINARY = get_binary("memory.native.out")
 
 
 @pwndbg_test
@@ -776,3 +777,115 @@ async def test_regs_vector_register(ctrl: Controller) -> None:
 
     # xmm0 is the lower half of ymm0
     assert ymm_match.group(1).endswith(xmm_match.group(1))
+
+
+@pwndbg_test
+async def test_context_memory_watches(ctrl: Controller) -> None:
+    from unittest.mock import patch
+
+    import pwndbg.aglib.memory
+    import pwndbg.commands
+    from pwndbg.dbg_mod import DebuggerError
+
+    await launch_to(ctrl, MEMORY_BINARY, "main")
+    await ctrl.execute("set context-sections regs")
+    await ctrl.execute("set hexdump-group-width 4")
+    address = pwndbg.commands.parse_command_argument_to_int("&short_str")
+
+    invalid = await ctrl.execute_and_capture("contextmemwatch &short_str 0")
+    assert "Size must be greater than zero" in invalid
+    first = await ctrl.execute_and_capture("contextmemwatch &short_str 4")
+    unreadable = await ctrl.execute_and_capture("contextmemwatch 0 4")
+    first_id = int(re.search(r"Added memory watch (\d+):", first)[1])
+    unreadable_id = int(re.search(r"Added memory watch (\d+):", unreadable)[1])
+
+    try:
+        listing = await ctrl.execute_and_capture("contextmemlist")
+        assert listing.splitlines() == [
+            f"{first_id}: {address:#x} (4 bytes)",
+            f"{unreadable_id}: 0x0 (4 bytes)",
+        ]
+
+        default = await ctrl.execute_and_capture("context")
+        assert "[ MEMORY " not in default
+        await ctrl.execute("set context-sections memory")
+        pwndbg.aglib.memory.write(address, b"ABCD")
+        initial = await ctrl.execute_and_capture("context")
+        assert "[ MEMORY " in initial
+        assert "ABCD" in initial
+        assert "Could not read memory" in initial
+
+        pwndbg.aglib.memory.write(address, b"WXYZ")
+        await ctrl.step_instruction()
+        current = await ctrl.execute_and_capture("context memory")
+        assert "WXYZ" in current
+        assert "ABCD" not in current
+
+        await ctrl.execute("contextprev")
+        previous = await ctrl.execute_and_capture("context memory")
+        assert "ABCD" in previous
+        assert "WXYZ" not in previous
+
+        # Simulate a read that stops partway through a range.
+        with patch.object(
+            pwndbg.aglib.memory, "read", side_effect=[bytearray(b"WX"), DebuggerError()]
+        ):
+            partial = await ctrl.execute_and_capture("context memory")
+        assert "Read 2 of 4 bytes" in partial
+    finally:
+        await ctrl.execute(f"contextmemunwatch {first_id}")
+        await ctrl.execute(f"contextmemunwatch {unreadable_id}")
+
+    assert "No memory watches" in (await ctrl.execute_and_capture("contextmemlist"))
+    assert "[ MEMORY " not in (await ctrl.execute_and_capture("context --all"))
+
+
+@pwndbg_test
+async def test_context_memory_pointer_watches(ctrl: Controller) -> None:
+    import pwndbg.aglib.memory
+    import pwndbg.commands
+
+    await launch_to(ctrl, MEMORY_BINARY, "main")
+    await ctrl.execute("set context-sections memory")
+    await ctrl.execute("set context-stack-lines 2")
+    await ctrl.execute("set telescope-skip-repeating-val off")
+    address = pwndbg.commands.parse_command_argument_to_int("&data")
+    first = pwndbg.commands.parse_command_argument_to_int("&short_str")
+    second = pwndbg.commands.parse_command_argument_to_int("&long_str")
+    ptrsize = pwndbg.aglib.arch.ptrsize
+    endian = pwndbg.aglib.arch.endian
+    pwndbg.aglib.memory.write(
+        address, first.to_bytes(ptrsize, endian) + second.to_bytes(ptrsize, endian)
+    )
+
+    stack = (await ctrl.execute_and_capture("context stack")).splitlines()
+    await ctrl.execute("context-mem-watch $sp 2 pointers")
+    await ctrl.execute("context-mem-watch 0 2 pointers")
+    await ctrl.execute("context-mem-watch &data 2 pointers")
+    await ctrl.execute("context-mem-watch &short_str 4")
+
+    try:
+        listing = await ctrl.execute_and_capture("context-mem-list")
+        assert f"{address:#x} (2 pointers)" in listing
+        assert f"{first:#x} (4 bytes)" in listing
+
+        initial = await ctrl.execute_and_capture("context memory")
+        stack_start = next(i for i, line in enumerate(stack) if "[ STACK " in line)
+        assert all(line in initial for line in stack[stack_start + 1 : stack_start + 3])
+        assert "<Could not read memory at 0x0>" in initial
+        assert f"<Could not read memory at {ptrsize:#x}>" in initial
+        assert f"{address + ptrsize:#x}" in initial
+        assert "short_str" in initial
+        assert "long_str" in initial
+        assert "some" in initial
+
+        pwndbg.aglib.memory.write(address + ptrsize, first.to_bytes(ptrsize, endian))
+        await ctrl.step_instruction()
+        current = await ctrl.execute_and_capture("context memory")
+        assert "long_str" not in current
+
+        await ctrl.execute("contextprev")
+        previous = await ctrl.execute_and_capture("context memory")
+        assert "long_str" in previous
+    finally:
+        await ctrl.execute("context-mem-reset")

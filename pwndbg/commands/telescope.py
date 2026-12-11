@@ -18,6 +18,7 @@ import pwndbg.aglib.vmmap
 import pwndbg.chain
 import pwndbg.color.telescope as T
 import pwndbg.commands
+import pwndbg.dbg_mod
 from pwndbg.color import theme
 from pwndbg.commands import CommandCategory
 
@@ -141,8 +142,6 @@ def telescope(
     address = int(address) & pwndbg.aglib.arch.ptrmask
     input_address = address
     count = max(int(count), 1) & pwndbg.aglib.arch.ptrmask
-    delimiter = T.delimiter(offset_delimiter)
-    separator = T.separator(offset_separator)
 
     # Allow invocation of "telescope 20" to dump 20 bytes at the stack pointer
     if address < pwndbg.aglib.memory.MMAP_MIN_ADDR and not pwndbg.aglib.memory.peek(address):
@@ -182,11 +181,6 @@ def telescope(
         count -= address
         count = max(math.ceil(count / ptrsize), 1)
 
-    # Map of address to register string
-    reg_values: collections.defaultdict[int, list[str]] = collections.defaultdict(list)
-    for reg in pwndbg.aglib.regs.common:
-        reg_values[pwndbg.aglib.regs.read_reg(reg)].append(reg)
-
     if not inverse:
         start = address
         stop = address + (count * ptrsize)
@@ -196,14 +190,40 @@ def telescope(
         stop = address - ptrsize
         step = -1 * ptrsize
 
+    result, last_index, last_address = render_pointer_rows(
+        range(start, stop, step), input_address, offset=telescope.offset
+    )
+    telescope.offset += last_index
+    telescope.last_address = last_address
+
+    if not to_string:
+        print("\n".join(result))
+
+    return result
+
+
+def render_pointer_rows(
+    slots: range, input_address: int, *, offset: int = 0, continue_on_error: bool = False
+) -> tuple[list[str], int, int]:
+    """Render telescope rows and return the index and address of the last visited slot."""
+    start, stop, step = slots.start, slots.stop, slots.step
+    ptrsize = abs(step)
+    delimiter = T.delimiter(offset_delimiter)
+    separator = T.separator(offset_separator)
+
+    # Map of address to register string
+    reg_values: collections.defaultdict[int, list[str]] = collections.defaultdict(list)
+    for reg in pwndbg.aglib.regs.common:
+        reg_values[pwndbg.aglib.regs.read_reg(reg)].append(reg)
+
     # Find all registers which show up in the trace, map address to regs
     regs: dict[int, str] = {}
-    for i in range(start, stop, step):
-        values = list(reg_values[i])
+    for i in slots:
+        values = list(reg_values.get(i, ()))
 
         # Find all regs that point to somewhere in the current ptrsize step
         for width in range(1, pwndbg.aglib.arch.ptrsize):
-            values.extend(f"{r}-{width}" for r in reg_values[i + width])
+            values.extend(f"{r}-{width}" for r in reg_values.get(i + width, ()))
 
         regs[i] = " ".join(values)
 
@@ -245,17 +265,27 @@ def telescope(
     if print_framepointer_offset and pwndbg.aglib.regs.frame is not None:
         bp = pwndbg.aglib.regs.read_reg(pwndbg.aglib.regs.frame)
 
-    for i, addr in enumerate(range(start, stop, step)):
-        if not pwndbg.aglib.memory.peek(addr):
+    i, addr = 0, start
+    for i, addr in enumerate(slots):
+        value = None
+        try:
+            if continue_on_error or skip_repeating_values:
+                value = pwndbg.aglib.memory.read_pointer_width(addr)
+            elif not pwndbg.aglib.memory.peek(addr):
+                raise pwndbg.dbg_mod.DebuggerError()
+        except pwndbg.dbg_mod.DebuggerError:
             collapse_repeating_values()
             result.append(f"<Could not read memory at {addr:#x}>")
-            break
-        if inverse:
-            line_offset = addr - (stop + ptrsize) + (telescope.offset * ptrsize)
-            idx_offset = int((start - stop - ptrsize) / ptrsize) - (i + telescope.offset)
+            if not continue_on_error:
+                break
+            last = None
+            continue
+        if step < 0:
+            line_offset = addr - (stop + ptrsize) + (offset * ptrsize)
+            idx_offset = int((start - stop - ptrsize) / ptrsize) - (i + offset)
         else:
-            line_offset = addr - start + (telescope.offset * ptrsize)
-            idx_offset = i + telescope.offset
+            line_offset = addr - start + (offset * ptrsize)
+            idx_offset = i + offset
         line = T.offset(f"{idx_offset:02x}{delimiter}{line_offset:04x}{separator}") + " ".join(
             (
                 regs_or_frame_offset(addr, bp, regs, longest_regs),
@@ -265,7 +295,6 @@ def telescope(
 
         # Buffer repeating values.
         if skip_repeating_values:
-            value = pwndbg.aglib.memory.read_pointer_width(addr)
             if (
                 last == value
                 and addr != input_address
@@ -279,13 +308,7 @@ def telescope(
         result.append(line)
 
     collapse_repeating_values()
-    telescope.offset += i
-    telescope.last_address = addr
-
-    if not to_string:
-        print("\n".join(result))
-
-    return result
+    return result, i, addr
 
 
 def regs_or_frame_offset(addr: int, bp: int | None, regs: dict[int, str], longest_regs: int) -> str:
